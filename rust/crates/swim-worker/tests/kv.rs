@@ -158,12 +158,11 @@ async fn redis_tls_offers_x25519mlkem768_first() {
         socket_timeout: std::time::Duration::from_secs(2),
     };
     let kv = swim_worker::kv::connect(cfg).unwrap();
-    let ping = kv.ping().await;
-    // 届かなければ止まり続けずに落とす (サーバー側の accept・read には期限が無いため)
-    let hello = match tokio::time::timeout(std::time::Duration::from_secs(5), got).await {
-        Ok(r) => r.unwrap(),
-        Err(_) => panic!("ClientHello が届かない (ping: {ping:?})"),
-    };
+    // ping と受け取りを同時に待ち、全体に期限を付ける (届かなければ止まり続けずに落とす)
+    let (ping, got) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(kv.ping(), got) })
+        .await
+        .expect("ClientHello が 5 秒で届かない");
+    let hello = got.unwrap_or_else(|e| panic!("ClientHello を受け取れない ({e}, ping: {ping:?})"));
     let groups = key_share_groups(&hello);
     assert_eq!(groups.first(), Some(&0x11EC), "先頭が X25519MLKEM768 であること: {groups:04x?}");
     assert!(groups.contains(&0x001D), "ML-KEM を持たない相手のため X25519 も出すこと: {groups:04x?}");
@@ -195,8 +194,12 @@ fn live_redis_tls_prints_kx_group() {
     let name = rustls::pki_types::ServerName::try_from(host.clone()).unwrap();
     let conn = rustls::ClientConnection::new(std::sync::Arc::new(cfg), name).unwrap();
     let t = std::time::Duration::from_secs(10);
-    let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)).unwrap().next().expect("名前を引けない");
-    let sock = std::net::TcpStream::connect_timeout(&addr, t).expect("つながらない");
+    // 名前が複数の住所に解決されるときは順に試す (IPv6 だけ届かない環境など)
+    let mut errs = Vec::new();
+    let sock = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))
+        .expect("名前を引けない")
+        .find_map(|a| std::net::TcpStream::connect_timeout(&a, t).map_err(|e| errs.push(e.kind())).ok())
+        .unwrap_or_else(|| panic!("つながらない (住所ごとの失敗: {errs:?})"));
     sock.set_read_timeout(Some(t)).unwrap();
     sock.set_write_timeout(Some(t)).unwrap();
     let mut tls = rustls::StreamOwned::new(conn, sock);

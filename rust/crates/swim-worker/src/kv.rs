@@ -17,6 +17,8 @@ use redis::{
 };
 use tokio::sync::Mutex;
 
+const LOG: &str = "swim_worker.kv";
+
 pub mod fake;
 
 /// Python の consumer が待ち方を分けている種類 (consumer.py:583-593,635-652)
@@ -138,13 +140,16 @@ pub fn tls_provider() -> rustls::crypto::CryptoProvider {
 /// redis は TLS の設定を rustls::ClientConfig::builder() (プロセスの既定の部品) で組むので、既定に tls_provider を入れる。
 /// 既に入っていれば (2 回目の connect) そのまま
 pub fn install_tls_provider() {
+    static WARN_ONCE: std::sync::Once = std::sync::Once::new();
     if tls_provider().install_default().is_err() {
-        // 既に入っている部品が別物 (鍵の交換の先頭が耐量子でない) なら、気づけるように残す
-        let pq_first = rustls::crypto::CryptoProvider::get_default()
-            .and_then(|p| p.kx_groups.first().map(|g| g.name() == rustls::NamedGroup::X25519MLKEM768))
-            .unwrap_or(false);
-        if !pq_first {
-            tracing::warn!("Redis の TLS の鍵の交換が耐量子 (X25519MLKEM768) を先頭にしていない (別の暗号の部品が先に入っている)");
+        // 既に入っている部品の鍵の交換が tls_provider と違えば (耐量子でない・予備が無いなど)、気づけるように 1 回だけ残す
+        let want: Vec<_> = tls_provider().kx_groups.iter().map(|g| g.name()).collect();
+        let same = rustls::crypto::CryptoProvider::get_default()
+            .is_some_and(|p| p.kx_groups.iter().map(|g| g.name()).eq(want.iter().copied()));
+        if !same {
+            WARN_ONCE.call_once(|| {
+                tracing::warn!(target: LOG, "Redis の TLS の鍵の交換が想定 (X25519MLKEM768 が先頭) と違う (別の暗号の部品が先に入っている)");
+            });
         }
     }
 }
