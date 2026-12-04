@@ -131,7 +131,7 @@ fn key_share_groups(hello: &[u8]) -> Vec<u16> {
     panic!("key_share の拡張がない");
 }
 
-/// Redis への TLS の鍵の交換が耐量子の X25519MLKEM768 (0x11EC) を先頭に出すこと (台帳 F-0146)。
+/// Redis への TLS の鍵の交換が耐量子の X25519MLKEM768 (0x11EC) を先頭に出すこと。
 /// 本物の接続の道筋 (kv::connect → redis → rustls) が送る ClientHello を受けて確かめる。
 /// rustls の部品が ring に戻ると X25519 (0x001D) だけになり落ちる
 #[tokio::test]
@@ -158,8 +158,12 @@ async fn redis_tls_offers_x25519mlkem768_first() {
         socket_timeout: std::time::Duration::from_secs(2),
     };
     let kv = swim_worker::kv::connect(cfg).unwrap();
-    let _ = kv.ping().await;
-    let hello = got.await.unwrap();
+    let ping = kv.ping().await;
+    // 届かなければ止まり続けずに落とす (サーバー側の accept・read には期限が無いため)
+    let hello = match tokio::time::timeout(std::time::Duration::from_secs(5), got).await {
+        Ok(r) => r.unwrap(),
+        Err(_) => panic!("ClientHello が届かない (ping: {ping:?})"),
+    };
     let groups = key_share_groups(&hello);
     assert_eq!(groups.first(), Some(&0x11EC), "先頭が X25519MLKEM768 であること: {groups:04x?}");
     assert!(groups.contains(&0x001D), "ML-KEM を持たない相手のため X25519 も出すこと: {groups:04x?}");
@@ -169,7 +173,7 @@ async fn redis_tls_offers_x25519mlkem768_first() {
     assert_eq!(names[..2], [rustls::NamedGroup::X25519MLKEM768, rustls::NamedGroup::X25519]);
 }
 
-/// 本物の Redis と TLS の手合わせだけをして、決まった鍵の交換の group を出す (台帳 F-0146 の確かめ)。
+/// 本物の Redis と TLS の手合わせだけをして、決まった鍵の交換の group を出す。
 /// Worker と同じに既定の部品 (kv::install_tls_provider) と ClientConfig::builder() を使う。ログインはしない。
 /// SWIM_TEST_REDIS_HOST・SWIM_TEST_REDIS_PORT (・SWIM_TEST_REDIS_CA) を渡す。相手の名前は出さない
 #[test]
@@ -190,7 +194,11 @@ fn live_redis_tls_prints_kx_group() {
     let cfg = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from(host.clone()).unwrap();
     let conn = rustls::ClientConnection::new(std::sync::Arc::new(cfg), name).unwrap();
-    let sock = std::net::TcpStream::connect((host.as_str(), port)).expect("つながらない");
+    let t = std::time::Duration::from_secs(10);
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)).unwrap().next().expect("名前を引けない");
+    let sock = std::net::TcpStream::connect_timeout(&addr, t).expect("つながらない");
+    sock.set_read_timeout(Some(t)).unwrap();
+    sock.set_write_timeout(Some(t)).unwrap();
     let mut tls = rustls::StreamOwned::new(conn, sock);
     tls.write_all(b"PING\r\n").expect("TLS の手合わせに失敗");
     let v = tls.conn.protocol_version().unwrap();

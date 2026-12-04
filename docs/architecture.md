@@ -104,6 +104,8 @@ SWIMポータルはブラウザ（Chrome）での利用を前提に作られた�
 
 本 Worker では [`curl_cffi`](https://github.com/lexiforest/curl_cffi) を使用し、Chrome と同一の TLS スタック・HTTP/2 設定で接続します。`User-Agent` や `Sec-Ch-Ua` 系ヘッダーは curl_cffi のデフォルトに任せ、クライアント全体として一貫した挙動になるようにしています。
 
+Redis への TLS (Rust 版) は rustls で、暗号の実装は aws-lc-rs です。鍵の交換は耐量子の X25519MLKEM768 を先頭に、X25519・P-256・P-384 の順で提示します (v1.3.1〜。それ以前は X25519)。証明書は同梱の CA (または `REDIS_CA_CERT`) とホスト名で検証します。自動更新のスクリプトが Redis に聞くときの TLS は OS の Python・OpenSSL によります。
+
 ### HTTPヘッダー
 
 SWIMポータルはリクエスト種別によってヘッダーパターンが異なります。Playwright で実際のブラウザ操作をキャプチャし、以下のパターンを特定して実装に反映しています。

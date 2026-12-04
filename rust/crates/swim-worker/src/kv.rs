@@ -138,7 +138,15 @@ pub fn tls_provider() -> rustls::crypto::CryptoProvider {
 /// redis は TLS の設定を rustls::ClientConfig::builder() (プロセスの既定の部品) で組むので、既定に tls_provider を入れる。
 /// 既に入っていれば (2 回目の connect) そのまま
 pub fn install_tls_provider() {
-    let _ = tls_provider().install_default();
+    if tls_provider().install_default().is_err() {
+        // 既に入っている部品が別物 (鍵の交換の先頭が耐量子でない) なら、気づけるように残す
+        let pq_first = rustls::crypto::CryptoProvider::get_default()
+            .and_then(|p| p.kx_groups.first().map(|g| g.name() == rustls::NamedGroup::X25519MLKEM768))
+            .unwrap_or(false);
+        if !pq_first {
+            tracing::warn!("Redis の TLS の鍵の交換が耐量子 (X25519MLKEM768) を先頭にしていない (別の暗号の部品が先に入っている)");
+        }
+    }
 }
 
 /// ここではつながない (最初のコマンドでつなぐ。redis-py と同じ)。失敗するのは設定が不正なときだけ
