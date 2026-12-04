@@ -2,6 +2,7 @@
 //! 接続の情報 (ホスト・パスワード) はエラーやログに出さない。
 //!
 //! - TLS (rustls)。CA は REDIS_CA_CERT のファイル、無ければ埋め込み (certs.rs)。ホスト名を検証する
+//! - 鍵の交換は耐量子の X25519MLKEM768 を先頭に (暗号の部品は aws-lc-rs。tls_provider)
 //! - RESP2・AUTH・`CLIENT SETNAME <worker 名>` だけを送る (HELLO・CLIENT SETINFO は Worker の ACL にない)
 //! - 接続は 2 本: BLPOP 専用と、それ以外。BLPOP は最大 20 秒サーバー側で止まるので、heartbeat などを
 //!   その後ろに並ばせない (redis-py は接続のプールで別の接続を使う)
@@ -124,8 +125,25 @@ pub struct RedisKv {
     general: Mutex<Option<MultiplexedConnection>>,
 }
 
+/// TLS の暗号の部品: aws-lc-rs。鍵の交換の順を X25519MLKEM768 (耐量子)・X25519・P-256・P-384 と明示する
+/// (rustls の版が変わっても先頭が変わらないように)。相手が ML-KEM を持たなければ X25519 で決まる
+pub fn tls_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    rustls::crypto::CryptoProvider {
+        kx_groups: vec![kx_group::X25519MLKEM768, kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1],
+        ..default_provider()
+    }
+}
+
+/// redis は TLS の設定を rustls::ClientConfig::builder() (プロセスの既定の部品) で組むので、既定に tls_provider を入れる。
+/// 既に入っていれば (2 回目の connect) そのまま
+pub fn install_tls_provider() {
+    let _ = tls_provider().install_default();
+}
+
 /// ここではつながない (最初のコマンドでつなぐ。redis-py と同じ)。失敗するのは設定が不正なときだけ
 pub fn connect(cfg: RedisConfig) -> Result<RedisKv, KvError> {
+    install_tls_provider();
     let mut rci = RedisConnectionInfo::default().set_skip_set_lib_name();
     if let Some(u) = &cfg.username {
         rci = rci.set_username(u);

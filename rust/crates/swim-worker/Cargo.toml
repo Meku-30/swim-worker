@@ -30,10 +30,14 @@ zstd = "0.13"
 uuid = { version = "1", features = ["v4"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "env-filter"] }
 ipnet = "2"
-# Redis の TLS (rustls) の暗号の実装。1 つだけ有効にすると自動で選ばれる (無いと接続のときに panic する)
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Redis の TLS (rustls) の暗号の実装は aws-lc-rs (鍵の交換に耐量子の X25519MLKEM768 を持ち、rustls 0.23.46 の既定で先頭)。
+# ring の部品は鍵の交換が X25519・P-256・P-384 だけなので TLS には使わない。redis は ClientConfig::builder() で
+# プロセスの既定の部品を使うので、kv::connect で aws-lc-rs を既定に入れる (tls_provider)
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# rustls が default-features なしで入れる aws-lc-rs の版を固定し、Windows (MSVC) で NASM が要らないよう prebuilt-nasm を入れる
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 fs4 = { version = "0.13", features = ["sync"] }
-# 更新の署名 (Ed25519) と SHA-256 (rustls と同じ ring)
+# 更新の署名 (Ed25519) と SHA-256 (TLS とは別。TLS は aws-lc-rs)
 ring = "0.17"
 # 更新の本体を少しずつ取る (wreq の応答は http_body::Body)
 http-body-util = "0.1.5"
