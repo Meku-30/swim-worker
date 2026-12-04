@@ -240,7 +240,7 @@ curl | bash install.sh
 2. **バージョン比較**: 現行 == 最新なら service 無触で早期 exit
 3. **ダウングレード防止**: 現行 > 最新なら skip (prerelease 検証中の保護)
 4. **ロールバック済みの版**: 前回ロールバックした版 (`.failed-version`) なら skip
-5. **Coordinator kill switch**: Coordinator 側で自動更新が有効化されていなければ skip。この確認は Redis へ TLS 接続して行い、更新スクリプトに埋め込んだ CA 証明書 (Worker 本体の `certs.py` と同一) でサーバー証明書を検証する (v1.1.0 以前は検証なしで AUTH を送っていた)
+5. **Coordinator kill switch**: Coordinator 側で自動更新が有効化されていなければ skip。この確認は Redis へ TLS 接続して行い、更新スクリプトに埋め込んだ CA 証明書 (Worker 本体の `certs.py` と同一) でサーバー証明書を検証する (v1.1.0 以前は検証なしで AUTH を送っていた)。Python 3.13 から既定の `VERIFY_X509_STRICT` は外す (CA に keyUsage の拡張が無いと断るため。CA の鎖とホスト名は確かめる。v1.3.2〜。それより前のスクリプトは Python 3.13 以降の機で確かめに失敗し、更新を飛ばす)
 6. **Staged rollout whitelist**: Coordinator 側に更新対象の whitelist が設定されている場合、含まれる worker_name のみ更新
 7. **Major version skip**: メジャーバージョン変更 (例: 0.x → 1.x) は自動更新しない (手動必須)
 

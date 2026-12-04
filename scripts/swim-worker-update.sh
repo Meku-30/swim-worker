@@ -234,6 +234,10 @@ try:
     ctx = ssl.create_default_context(cadata=ca_pem)
     ctx.check_hostname = True
     ctx.verify_mode = ssl.CERT_REQUIRED
+    # Python 3.13 から既定で付く VERIFY_X509_STRICT は、CA に keyUsage の拡張が無いと断る (Redis の CA には無い)。
+    # 鎖とホスト名の確かめは残し、STRICT だけ外す (Worker 本体の rustls と同じ水準)。これが無いと Ubuntu 26.04 などで
+    # 更新が止まる (2026-12-04)
+    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
     raw = socket.create_connection((host, port), timeout=5)
     sock = ctx.wrap_socket(raw, server_hostname=host)
     sock.settimeout(5)

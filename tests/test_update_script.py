@@ -6,6 +6,7 @@ import hashlib
 import re
 import shutil
 import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -561,3 +562,79 @@ def test_update_service_passes_systemd_analyze(tmp_path):
                 if l.strip() and "is not executable" not in l
                 and not l.startswith(("/usr/lib/systemd/", "/lib/systemd/", "/etc/systemd/"))]
     assert problems == []
+
+
+def _guard_tls_context_code() -> str:
+    """更新のスクリプトの kill switch の確かめで、TLS の設定を組む行 (ctx = ... から、つなぐ行の前まで)"""
+    text = UPDATE_SH.read_text(encoding="utf-8")
+    m = re.search(r"^( +ctx = ssl\.create_default_context\(cadata=ca_pem\)\n.*?)^ +raw = socket\.create_connection",
+                  text, re.DOTALL | re.MULTILINE)
+    assert m, "TLS の設定を組む行が見つからない"
+    return textwrap.dedent(m.group(1))
+
+
+def test_update_script_guard_tls_accepts_ca_without_key_usage(tmp_path):
+    """keyUsage の拡張が無い CA (本物の Redis の CA と同じ形) でも、スクリプトの TLS の設定でつながること。
+    Python 3.13 から既定の VERIFY_X509_STRICT で断られ、Ubuntu 26.04 の機で自動更新が止まった (2026-12-04)。
+    鎖とホスト名は確かめ続けること (別の CA・別の名前では断る)"""
+    import socket
+    import ssl
+    import threading
+
+    def openssl(*args):
+        subprocess.run(["openssl", *args], check=True, capture_output=True, cwd=tmp_path)
+
+    # 拡張は basicConstraints と鍵の識別子だけ (keyUsage は付けない)。OS の openssl.cnf の既定に頼らない
+    (tmp_path / "ca.cnf").write_text(
+        "[req]\ndistinguished_name = dn\nx509_extensions = ext\nprompt = no\n[dn]\n"
+        "[ext]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\n")
+
+    def make_ca(name):
+        openssl("req", "-x509", "-config", "ca.cnf", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                "-nodes", "-keyout", f"{name}.key", "-out", f"{name}.pem", "-days", "2", "-subj", f"/CN={name}")
+
+    make_ca("ca")
+    make_ca("other")
+    assert "Key Usage" not in subprocess.run(["openssl", "x509", "-in", "ca.pem", "-noout", "-text"],
+                                             capture_output=True, text=True, cwd=tmp_path).stdout
+    openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-keyout", "srv.key", "-out", "srv.csr", "-subj", "/CN=localhost")
+    (tmp_path / "ext").write_text("subjectAltName=DNS:localhost\n")
+    openssl("x509", "-req", "-in", "srv.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial",
+            "-out", "srv.pem", "-days", "2", "-extfile", "ext")
+
+    srv = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    srv.load_cert_chain(tmp_path / "srv.pem", tmp_path / "srv.key")
+    lsock = socket.create_server(("127.0.0.1", 0))
+    port = lsock.getsockname()[1]
+
+    def serve():
+        while True:
+            try:
+                c, _ = lsock.accept()
+            except OSError:
+                return
+            try:
+                with srv.wrap_socket(c, server_side=True):
+                    pass
+            except (ssl.SSLError, OSError):
+                pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    code = _guard_tls_context_code()
+
+    def handshake(ca_file, name):
+        ns = {"ssl": ssl, "ca_pem": (tmp_path / ca_file).read_text()}
+        exec(code, ns)
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+            with ns["ctx"].wrap_socket(raw, server_hostname=name) as s:
+                return s.version()
+
+    try:
+        assert handshake("ca.pem", "localhost").startswith("TLSv1")
+        with pytest.raises(ssl.SSLCertVerificationError):
+            handshake("other.pem", "localhost")
+        with pytest.raises(ssl.SSLCertVerificationError):
+            handshake("ca.pem", "example.com")
+    finally:
+        lsock.close()
