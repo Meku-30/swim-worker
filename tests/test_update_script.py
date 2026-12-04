@@ -608,24 +608,43 @@ def test_update_script_guard_tls_accepts_ca_without_key_usage(tmp_path):
     lsock = socket.create_server(("127.0.0.1", 0))
     port = lsock.getsockname()[1]
 
+    lsock.settimeout(0.2)
+    stop = threading.Event()
+
     def serve():
-        while True:
+        while not stop.is_set():
             try:
                 c, _ = lsock.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 return
+            c.settimeout(5)
             try:
                 with srv.wrap_socket(c, server_side=True):
                     pass
             except (ssl.SSLError, OSError):
                 pass
 
-    threading.Thread(target=serve, daemon=True).start()
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
     code = _guard_tls_context_code()
 
+    class StrictSsl:
+        """Python 3.13 からの既定 (VERIFY_X509_STRICT 付き) を、CI の Python 3.11 でも同じに作る"""
+        def __getattr__(self, name):
+            return getattr(ssl, name)
+
+        @staticmethod
+        def create_default_context(*args, **kwargs):
+            ctx = ssl.create_default_context(*args, **kwargs)
+            ctx.verify_flags |= ssl.VERIFY_X509_STRICT
+            return ctx
+
     def handshake(ca_file, name):
-        ns = {"ssl": ssl, "ca_pem": (tmp_path / ca_file).read_text()}
+        ns = {"ssl": StrictSsl(), "ca_pem": (tmp_path / ca_file).read_text()}
         exec(code, ns)
+        assert not ns["ctx"].verify_flags & ssl.VERIFY_X509_STRICT
         with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
             with ns["ctx"].wrap_socket(raw, server_hostname=name) as s:
                 return s.version()
@@ -637,4 +656,6 @@ def test_update_script_guard_tls_accepts_ca_without_key_usage(tmp_path):
         with pytest.raises(ssl.SSLCertVerificationError):
             handshake("ca.pem", "example.com")
     finally:
+        stop.set()
+        t.join(timeout=5)
         lsock.close()
